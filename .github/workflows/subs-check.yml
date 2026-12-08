@@ -5,6 +5,12 @@ on:
     - cron: "0 */3 * * *"
   workflow_dispatch:
 
+# 同一时间只跑一轮：上一轮没结束时叠上下一轮，两轮会同时往 gist 和 output 分支推，
+# 后结束的那轮会把前一轮的结果覆盖掉。这里排队而不是取消，手动触发不会被打断。
+concurrency:
+  group: subs-check
+  cancel-in-progress: false
+
 # 发布结果到 output 分支需要写权限
 permissions:
   contents: write
@@ -12,6 +18,8 @@ permissions:
 jobs:
   run-subs-check:
     runs-on: ubuntu-latest
+    # 硬上限，防止异常卡死烧满 6 小时；正常一轮 30 分钟内结束
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -167,12 +175,18 @@ jobs:
           # 容器以 root 写入挂载的 output/，部分文件（如 sub-store.log，0600）runner 无权读取
           # 只白名单复制需要发布的文件
           published=0
-          for f in all.yaml mihomo.yaml base64.txt all-node.txt; do
+          for f in all.yaml mihomo.yaml base64.txt; do
             if [ -f "output/$f" ] && [ -r "output/$f" ]; then
               cp "output/$f" "$stage/"
               published=$((published+1))
             fi
           done
+          # all-node.txt 是去重快照，6 万节点时约 40MB。原文推送会让 output 分支每轮多背一个
+          # 40MB 的 blob（一天 8 轮），节点再翻倍就顶到 GitHub 单文件 100MB 的硬上限，所以压成 .gz 再发。
+          if [ -f "output/all-node.txt" ] && [ -r "output/all-node.txt" ]; then
+            gzip -9 -c "output/all-node.txt" > "$stage/all-node.txt.gz"
+            published=$((published+1))
+          fi
           if [ "$published" -eq 0 ]; then
             echo "无可发布的文件，跳过"
             exit 0
@@ -225,8 +239,11 @@ jobs:
 
           # 程序是常驻服务（check-interval 到点循环检测），一轮测完也不会退出，
           # docker wait 只会空耗到上限。一轮检测完成的标志是收尾时写出 output/all.yaml
-          # （写文件的同时 Gist 也已推送），看到它或容器退出就立即收尾，不空等 90 分钟
-          for i in $(seq 1 270); do
+          # （写文件的同时 Gist 也已推送），看到它或容器退出就立即收尾。
+          # 最多等 140 分钟：config.yaml 里 concurrent=200 时 6 万节点约 20-30 分钟跑完，
+          # 这里只是兜底。刻意比 job 的 timeout-minutes(180) 留出 20 分钟以上余量，
+          # 保证超时前一定能走到下面的最终发布步骤
+          for i in $(seq 1 420); do
             if [ -s output/all.yaml ]; then
               echo "===== 一轮检测完成（all.yaml 已生成），提前结束等待 ====="
               break
@@ -240,6 +257,20 @@ jobs:
           # 无论哪条路径退出都强制回收容器；容器停掉后后台的 docker logs -f 才会结束，步骤才能收尾
           docker rm -f subs-check 2>/dev/null || true
 
+      - name: Sub-store 日志（排查用）
+        if: always()
+        run: |
+          # sub-store 的 node 输出只写进 output/sub-store.log（容器内以 root 创建，0600，需要 sudo）
+          # node 起不来时（比如 exit status 127 = 动态链接器找不到 .so）错误就写在这个文件里
+          if sudo test -f output/sub-store.log; then
+            echo "===== sub-store.log 末尾 40 行 ====="
+            sudo tail -n 40 output/sub-store.log || true
+            echo "===== 共享库/加载类错误 ====="
+            sudo grep -iE 'shared librar|relocat|not found|exec format|permission denied' output/sub-store.log || echo "（无）"
+          else
+            echo "没有 output/sub-store.log：sub-store 可能根本没启动起来"
+          fi
+
       - name: Publish results to output branch
         if: always()
         env:
@@ -251,6 +282,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: all-node
-          path: output/all-node.txt
+          # 发布脚本生成的压缩快照（原文 40MB，压缩后几 MB），省 artifact 配额
+          path: /tmp/publish-stage/all-node.txt.gz
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 1

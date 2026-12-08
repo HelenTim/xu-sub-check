@@ -2,7 +2,10 @@
 print-progress: true
 
 # 并发线程数（测活阶段使用此值）
-concurrent: 50
+# 测活是纯网络等待，不吃 CPU，4 核 runner 上开 200 很轻松。
+# 耗时 ≈ 节点数 × 平均延迟 ÷ 并发：60533 个节点按 4s 算，50 并发要 80 分钟（贴着 Action 的等待上限），
+# 200 并发约 20 分钟。测速并发仍由 speed-concurrent 单独控制，不受这里影响。
+concurrent: 200
 # 流媒体检测并发数（默认等于concurrent）
 media-concurrent: 20
 # 测速并发数（默认等于concurrent）
