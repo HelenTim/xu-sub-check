@@ -64,7 +64,7 @@ wget -qO /tmp/install.sh https://raw.githubusercontent.com/beck-8/subs-check/mas
   <summary>脚本说明</summary>
 
 安装脚本会自动执行以下操作：
-1. 检测系统架构（x86_64 / aarch64 / armv7 / i386）
+1. 检测系统架构（x86_64 / aarch64）
 2. 从 GitHub Releases 下载最新版本
 3. 安装到 `/opt/subs-check` 目录
 4. 配置 systemd 服务
@@ -192,11 +192,18 @@ services:
 
 下载 [Releases](https://github.com/beck-8/subs-check/releases) 中适合的版本，解压后直接运行即可。
 
+发行包支持 Linux、Windows 和 macOS 的 x86_64 与 arm64。内置 Node.js 24 的 macOS 发行包需要 macOS 13.5 或更高版本。
+
 ### 🖥️ 源码运行
 
 ```bash
+go run ./internal/cmd/prepare-assets
 go run . -f ./config/config.yaml
 ```
+
+首次从源码运行或执行 `go test ./...` 前，先准备当前平台的内置 Node.js 和 Sub-Store。上面的命令会下载固定版本、校验 SHA-256，并复用已经校验的本地资源。`make build` 会自动执行这一步，`make prepare-assets-all` 可提前准备所有发行平台的资源。
+
+升级内置资源时，修改 `internal/cmd/prepare-assets/main.go`。升级 Node.js 需要更新 `nodeVersion` 和官方 `SHASUMS256.txt` 中对应的校验值。升级 Sub-Store 只需修改 `subStoreVersion`，构建工具会自动读取对应 GitHub Release 中 `sub-store.bundle.js` 的 SHA-256 并校验下载。
 
 ## 🔔 通知渠道配置（可选）
 <details>
